@@ -1322,7 +1322,7 @@ GLOVEBOX_ROM=path/to/glover.z64 GLOVEBOX_GUIDE=docs/guide/img cargo test -p glov
 - The pointer shows in the pictures of an open menu and of the box select. Elsewhere it leaves the window first.
 - The autosave chip shows the time of the run. Everything else is the same from run to run.
 - These pictures show the game's levels. The owner allows them in the repository. Nothing else made from the ROM
-  goes in (CLAUDE.md, "Rules").
+  goes in (ROBOTS.md, "Rules").
 - After a change to a page's pictures, look at each new picture, and check the page's links and picture paths.
 
 ## Reference tests
