@@ -193,17 +193,9 @@ impl Orbit {
         self.target = vec::add(self.target, mv);
     }
 
-    /// Moves in (`steps` > 0) or out.
-    pub fn dolly(&self, c: &mut Camera, steps: f64) {
-        let off = vec::sub(c.pos, self.target);
-        let n = vec::norm(off);
-        let r = (n * 0.95f64.powf(steps)).min(1e6).max(1.0);
-        c.pos = vec::add(self.target, vec::scale(vec::div(off, if n != 0.0 { n } else { 1.0 }), r));
-        self.update(c);
-    }
-
-    /// `dolly` for the view of a level `size` across. The camera stays between 1% and 3 times the size away from
-    /// the target. At the near end, moving in carries the target forward with the camera, by 1% of the size a step.
+    /// Moves in (`steps` > 0) or out, in the view of a level `size` across. The camera stays between 1% and 3 times
+    /// the size away from the target. At the near end, moving in carries the target forward with the camera, by 1% of
+    /// the size a step.
     pub fn dolly_within(&mut self, c: &mut Camera, steps: f64, size: f64) {
         let size = size.max(100.0);
         let near = size * 0.01;
@@ -253,12 +245,8 @@ mod tests {
         let r = vec::norm(c.pos);
         o.rotate(&mut c, 30.0, -20.0);
         assert!((vec::norm(c.pos) - r).abs() < 1e-9);
-        o.dolly(&mut c, 2.0);
-        assert!((vec::norm(c.pos) - r * 0.9025).abs() < 1e-9);
         o.pan(&mut c, 10.0, 5.0);
-        assert!((vec::norm(vec::sub(c.pos, o.target)) - r * 0.9025).abs() < 1e-9);
-        o.dolly(&mut c, 1e9);
-        assert!((vec::norm(vec::sub(c.pos, o.target)) - 1.0).abs() < 1e-9);
+        assert!((vec::norm(vec::sub(c.pos, o.target)) - r).abs() < 1e-9);
         // In a level 1000 across: no farther than 3000 and no nearer than 10. Then the target moves with the camera.
         o.dolly_within(&mut c, -1e9, 1000.0);
         assert!((vec::norm(vec::sub(c.pos, o.target)) - 3000.0).abs() < 1e-6);

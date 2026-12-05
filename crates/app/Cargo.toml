@@ -24,7 +24,6 @@ log = "0.4"
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot", "eframe"] }
 pollster = "0.4"
 png = "0.18"
-serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [build-dependencies]
 winresource = "0.1"
