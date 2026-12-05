@@ -972,6 +972,70 @@ fn editor_on_the_fixture() {
             && status.contains(glovebox_core::pack::GAME_BANKS_TEXT),
         format!("refused {refused} / {status} / sign {sign}, models {models:?}"),
     );
+    // A platform turned about Y goes into the pack as g64coopdx's Forge writes it, and comes back with the same turn.
+    // A tilt about X still grays out Export level pack.
+    let ed = t.ed();
+    let goal = ent(ed, |e| e.kind == "platform" && ed.doc.attr(e.node, "name") == "goal");
+    ed.select(goal, false);
+    ed.apply_transform(None, Some(90.0), 1, None);
+    t.settle();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    t.files.0.borrow_mut().save.push_back(dir.clone());
+    t.click("Export patch");
+    let open = matches!(&t.w().dialog, Some(glovebox::dialogs::Dialog::Patch { pack: true, .. }));
+    t.click("Export level pack");
+    t.click("Export pack");
+    t.until(60, |w| w.jobs.running == 0 && w.loading.is_empty());
+    let status = t.status();
+    let lev = std::fs::read(folder.join("level.lev")).unwrap_or_default();
+    // In the pack the turn is the platform's first command. The editor may keep it elsewhere in the platform.
+    let turn_of = |doc: &glovebox_core::xml::Doc, first: bool| {
+        let p = doc.iter_tags(doc.root(), &["Platform"]).into_iter().find(|p| doc.attr(*p, "name") == "goal")?;
+        let r = if first { *doc.children(p).first()? } else { doc.first(p, "SetActorRotation")? };
+        (doc.tag(r) == "SetActorRotation").then(|| [doc.attr(r, "x"), doc.attr(r, "y"), doc.attr(r, "z")].map(glovebox_core::pyfmt::num))
+    };
+    let back = glovebox_core::level::disassemble_forge(&lev).ok();
+    let turn = back.as_ref().and_then(|d| turn_of(d, true));
+    let want = turn_of(&t.ed().doc, false);
+    let yaw = turn.map(|v| v[1]).unwrap_or(0.0);
+    let near = |a: Option<[f64; 3]>, b: Option<[f64; 3]>| matches!((a, b), (Some(a), Some(b)) if (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6));
+    let same = near(turn, want) && turn.is_some_and(|v| v[0] == 0.0 && v[2] == 0.0) && (yaw.abs() - std::f64::consts::FRAC_PI_2).abs() < 1e-3;
+    t.detail(
+        "click: Export level pack writes a platform's turn about Y, and the pack reads back with it",
+        open && same && status.contains("Exported the level pack"),
+        format!("open {open} turn {turn:?} editor {want:?} / {status}"),
+    );
+    // The pack's level.lev through Import XML: the editor keeps the turn, and draws the platform turned
+    t.files.0.borrow_mut().open.push_back(folder.join("level.lev"));
+    t.click("Import XML");
+    t.click("Choose file…");
+    t.click("Import");
+    t.settle();
+    let ed = t.ed();
+    let back = turn_of(&ed.doc, false);
+    let q = ent(ed, |e| e.kind == "platform" && ed.doc.attr(e.node, "name") == "goal").and_then(|i| ed.entities[i].get_quat(&ed.doc));
+    let drawn = q.is_some_and(|q| (2.0 * q[1].atan2(q[3]) - yaw).abs() < 1e-3 && q[0].abs() < 1e-6 && q[2].abs() < 1e-6);
+    let again = glovebox_core::pack::make_pack("Again", 16, ed.serialize().as_bytes()).map(|p| p.level == lev);
+    t.detail(
+        "the pack's level.lev imports with the platform's turn, and exports to the same bytes",
+        near(back, turn) && drawn && again == Ok(true),
+        format!("{back:?} {q:?} {again:?}"),
+    );
+    t.ed().undo();
+    t.settle();
+    let ed = t.ed();
+    let goal = ent(ed, |e| e.kind == "platform" && ed.doc.attr(e.node, "name") == "goal");
+    ed.select(goal, false);
+    ed.apply_transform(None, Some(30.0), 0, None);
+    t.settle();
+    t.click("Export patch");
+    let grayed = matches!(&t.w().dialog, Some(glovebox::dialogs::Dialog::Patch { pack: false, .. }));
+    t.click("Cancel");
+    t.check("a platform tilted about X grays out Export level pack", grayed);
+    t.ed().undo();
+    t.ed().undo();
+    t.settle();
     let path = t.save_to("out.xml");
     t.click("Export XML");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -1011,6 +1075,25 @@ fn editor_on_the_fixture() {
     let ed = t.ed();
     let ok = ed.serialize() == xml && !ed.undo_stack.is_empty();
     t.detail("an import is one undo step", ok && refused && valid, format!("{refused} {valid}"));
+    // A level file (.lev), as g64coopdx's Forge saves one in a pack: the same dialog reads it. A broken one is refused.
+    let (lev, _) = glovebox_core::level::assemble_xml(xml.as_bytes()).unwrap();
+    let lev_file = t.home.join("level.lev");
+    std::fs::write(&lev_file, &lev).unwrap();
+    let cut_file = t.home.join("cut.lev");
+    std::fs::write(&cut_file, &lev[..lev.len() / 2]).unwrap();
+    t.files.0.borrow_mut().open.extend([cut_file, lev_file]);
+    let steps = t.ed().undo_stack.len();
+    t.click("Import XML");
+    t.click("Choose file…");
+    let refused = t.has_containing("The level file couldn't be read");
+    t.click("Choose file…");
+    t.shot("04e-import-lev");
+    let valid = t.has_containing("Valid level XML");
+    t.click("Import");
+    let ed = t.ed();
+    let (again, _) = glovebox_core::level::assemble_xml(ed.serialize().as_bytes()).unwrap();
+    let ok = again == lev && ed.undo_stack.len() == steps + 1;
+    t.detail("a .lev file imports through the same dialog", ok && refused && valid, format!("{refused} {valid} {}", again == lev));
 
     // The far plane and the checks' click targets
     let dl = t.w().checks.iter().filter(|c| c.text.starts_with("Draw load")).count();

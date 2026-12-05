@@ -86,14 +86,13 @@ pub fn manifest(name: &str, level_index: usize) -> Result<Vec<u8>, String> {
 /// Makes a pack from a level's XML. `level_index` is the number of the level whose place it takes: the level the
 /// XML was made for, whose model and texture banks the game loads with it.
 ///
-/// A level that rotates or scales an enemy, a platform, a powerup or water is refused (`level::needs_mod`). On the
-/// console only the game mod applies `SetActorRotation` and `SetActorScale` to them, and g64coopdx doesn't.
+/// A platform's turn about Y goes into the level file as g64coopdx's Forge writes it (`level::pack_turns`). Any other
+/// rotation or scale of an enemy, a platform, a powerup or water is refused (`level::pack_refusal`). On the console
+/// only the game mod applies `SetActorRotation` and `SetActorScale` to them, and g64coopdx applies only a platform's
+/// turn.
 pub fn make_pack(name: &str, level_index: usize, xml: &[u8]) -> Result<LevelPack, String> {
     let manifest = manifest(name, level_index)?;
-    let (lev, needs_mod) = level::assemble_xml(xml).map_err(|e| e.to_string())?;
-    if needs_mod {
-        return Err("This level uses features of the console's game mod, which g64coopdx doesn't have yet. A level pack can't hold it".into());
-    }
+    let lev = level::assemble_pack_xml(xml).map_err(|e| e.to_string())?;
     check_level(&lev)?;
     let id = pack_id(&manifest, &lev, None, None);
     Ok(LevelPack { manifest, level: lev, models: None, id })
@@ -701,5 +700,29 @@ mod tests {
             Err(e) => panic!("the smallest level did not make a pack: {}", e),
         }
         assert!(make_pack("Bad", 3, b"<NotALevel/>").is_err());
+    }
+    #[test]
+    fn a_pack_with_a_turned_platform() {
+        // A platform turned about Y, as the editor writes it: SetActorRotation first, then the place.
+        let xml = br#"<Level name="turn.lnd" libgarib-version="a" data-format-version="b">
+            <Platform object_id="0x22222222" name="p"><SetActorRotation x="0.0" y="1.5708" z="0.0"/><PlatSetInitialPos x="1.0" y="2.0" z="3.0"/></Platform>
+            <EndLevelData/>
+        </Level>"#;
+        let pack = make_pack("Turn", 3, xml).unwrap();
+        // The PLATFORM token (98) and its 12 bytes, then LANDROT (147): 0, the turn, 0, as the Forge writes it
+        let lev = &pack.level;
+        let at = 4 + lev[4..].iter().position(|b| *b == 0).unwrap() + 1;
+        assert_eq!(&lev[at..at + 2], &[0, 98]);
+        let r = at + 2 + 12;
+        assert_eq!(&lev[r..r + 2], &[0, 147]);
+        let f = |o: usize| f32::from_be_bytes([lev[o], lev[o + 1], lev[o + 2], lev[o + 3]]);
+        assert_eq!((f(r + 2), f(r + 6), f(r + 10)), (0.0, 1.5708, 0.0));
+        assert_eq!(&lev[r + 14..r + 16], &[0, 166]);
+        // Read back as the Forge's file and exported again: the same bytes
+        let again = level::lev_xml(lev).unwrap();
+        assert_eq!(make_pack("Turn", 3, again.as_bytes()).unwrap().level, *lev);
+        // A tilt is still refused
+        let tilted = String::from_utf8(xml.to_vec()).unwrap().replace(r#"x="0.0" y="1.5708""#, r#"x="0.5" y="1.5708""#);
+        assert!(make_pack("Tilt", 3, tilted.as_bytes()).unwrap_err().contains("tilted"));
     }
 }

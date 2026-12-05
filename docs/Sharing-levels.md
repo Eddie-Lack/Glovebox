@@ -29,10 +29,11 @@ Note: only share levels that use models you have the right to share
 - The status bar tells you when your pack uses models from other levels
 - The pack holds no game data
 - Enemies and powerups from other levels count as models from other levels too
+- A platform turned around (about Y, like a door swinging) is fine: the pack keeps the turn, the same way g64coopdx's Forge saves it
 
 It refuses:
 
-- a level with rotations or scales that only the Expansion Pak game mod applies (on enemies, platforms, powerups or water). `Export level pack` is grayed out for it
+- a level with rotations or scales that only the Expansion Pak game mod applies. `Export level pack` is grayed out for it. That's any rotation or scale on enemies, powerups or water, a platform's `SetActorScale`, a platform tilted forward or sideways, and a turned platform that spins, rocks or follows another platform
 - a model made with `New look` (other textures on one of the game's models)
 - an imported model as a cameo (a background the game animates). Use it as `Scenery`, `Background` or `Platform`
 - an imported model with the name of the ball or the hand (`gball`, `cball`, `GShinL`, `GShinR`, `gbl_bt`). That name comes from the file's name when you imported it. `Remove` the model in the Models tab, give its file another name, import it again and place the new model

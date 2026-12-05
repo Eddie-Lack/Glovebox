@@ -423,8 +423,8 @@ nothing else. The program never runs them.
   - A list in a dialog is a popup on the same layer order as the dialog (`Order::Foreground`). From the second
     opening of a dialog, egui could put the dialog over the popup: the list was hidden, and a click on it closed the
     dialog. `dialogs::over_dialog` makes the popup a sublayer of the dialog in every frame.
-- In the Export patch dialog, `Export level pack` is grayed out for a level that rotates or scales an object only
-  the game mod can (`Editor::mod_users`): a pack refuses it. The pack's name isn't cut at 32 characters. A name
+- In the Export patch dialog, `Export level pack` is grayed out for a level that a pack refuses
+  (`level::pack_refusal`): a rotation or scale that only the game mod applies, other than a platform's turn about Y. The pack's name isn't cut at 32 characters. A name
   that breaks the rule turns the rule's line red, and `Export pack` waits.
 - Patches also work in other BPS tools: RomPatcher.js applies them to the same bytes.
 - Verified in the emulator: a shared patch (normal start) applied to the clean ROM boots through the
@@ -459,9 +459,31 @@ the level it was made for, and the game loads that level's banks with it. Each p
   button in the app's Export patch dialog does the same for the open level (`Backend::level_pack`), and shows the
   refusals in the status line. The toolbar has no room for one more button at 1280 pixels. The button opens a dialog
   that asks for the pack's name, then a Save dialog names the pack's folder.
-- A level that rotates or scales an enemy, a platform, a powerup or water is refused (`level::needs_mod`). On the
-  console only the game mod applies `SetActorRotation` and `SetActorScale` to them. g64coopdx applies the two
-  commands to landscape and background actors only, as the unmodded game does.
+- **A platform's turn about Y goes into the pack as g64coopdx's Forge writes it.** The token is LANDROT
+  (`SetActorRotation`, 147), right after the PLATFORM token and before the platform's place. Its three floats are x,
+  y and z in radians: 0, the turn, 0. g64coopdx's parser gives a LANDROT that follows a platform's token to that
+  platform (`ParseTokenPlatformTurn` in its parse.c), and turns it with `GetQuaternionFromXYZRot` before the place
+  builds the platform's collision. The writer is `g64_forge_level_write` in its src/client/forgelev.c.
+  - `level::pack_turns` puts each platform's turn in that form before the level is assembled
+    (`level::assemble_pack_xml`): the `SetActorRotation` becomes the platform's first command, and an x or a z of at
+    most 0.00001 becomes 0.0. A turn that has the form already keeps its bytes. A turn past 7 radians is brought into
+    -pi to pi. The Forge's own turns are in that range.
+  - Refused (`level::pack_refusal`): a platform tilted about X or Z; a `SetActorScale` in an enemy, a platform, a
+    powerup or water; a `SetActorRotation` in an enemy, a powerup, water or a `NullPlatform` (its token doesn't make
+    the parser's next LANDROT a platform's); two turns in one platform; a value that is no number; a turned platform
+    with a command that turns it while the game runs (`level::PACK_TURN_MOVERS`: spins, rocking, tilting, toppling,
+    looking at the hand or the ball, turning toward path points, and a parent). On the console only the game mod
+    applies these, and g64coopdx doesn't.
+  - `level::needs_mod` is unchanged: a ROM build with a turned platform still adds the game mod.
+  - Tests: `pack_turns_of_platforms` and `reads_a_forge_level` (level.rs), `a_pack_with_a_turned_platform`
+    (pack.rs), and the click test in `editor_on_the_fixture`: a platform turned with the gizmo is exported, its
+    `level.lev` imports with the same turn and draws turned, and it exports to the same bytes. A tilt grays the
+    button out. With the ROM, `every_vanilla_level_makes_a_pack` reads each of the 48 packs' `level.lev` back with
+    `lev_xml` and exports it to the same bytes.
+  - Verified with g64coopdx: its Forge writer (`g64_forge_level_write`, built alone) turned Atlantis 1's smash box a
+    quarter. `gbtool levxml` read it with the turn in the platform, and `gbtool pack` wrote the same bytes, up to the
+    zeros that pad the file to a multiple of 8. `g64pack check` passed the ROM's rules and the level's objects. In
+    `--try-pack`, a pack with the box turned 45 degrees shows two of its faces where the unturned box shows one.
 - Verified with g64coopdx: Atlantis 1's XML gives a `level.lev` with the same bytes as the ROM's level file, and a pack
   of that level with its first checkpoint moved plays online in two programs with equal state hashes.
 
@@ -579,6 +601,21 @@ the level it was made for, and the game loads that level's banks with it. Each p
     (`dialogs::file_dropped`). A dropped ROM (an N64 header in any byte order, `shell::is_rom_file`) is left alone and
     logged: it isn't level XML.
   - Autosaved drafts go through the same validation when they're restored.
+- **Import XML also reads a level file (`.lev`)**, such as the `level.lev` of a g64coopdx pack that g64coopdx's Forge
+  saved. `level::lev_xml` turns the file into XML, and the dialog's checks then read that XML as any other. A file
+  that isn't a level file is refused with the reader's message. `gbtool levxml FILE-OR-PACK-FOLDER` prints the same
+  XML.
+  - The file is read by `level::disassemble_forge`. g64coopdx's parser gives a `SetActorRotation` that follows a
+    platform's command to that platform, and the Forge writes one for a platform it turned, before the platform's
+    place. `disassemble_forge` makes it the platform's child, as the editor writes a turned platform. `disassemble`
+    reads it as the unmodded game does, for the last land actor. No vanilla level has one after a platform, and both
+    read a vanilla level the same.
+  - A Forge level with a turned platform counts as one that needs the game mod (`level::needs_mod`) for a ROM
+    build. `Export level pack` writes it back as the Forge wrote it ("Level packs for g64coopdx").
+  - It stops at EndLevelData, as the game does. A level whose name has an odd length has an odd count of zeros
+    after EndLevelData, and `disassemble` reads past it and fails.
+  - The Forge's added objects are plain commands: a `Platform` with its place, an `Enemy` with one Rest instruction,
+    a `GaribGroup` with one `Garib`, a `Powerup`. They come before `EndLevelData`.
 - The back end repeats the safety checks for builds (`level::parse_level_xml`): no DTD or entities in its XML
   parser, a size limit, and strict validation of level IDs and import IDs. No part of the program opens a network
   connection.
