@@ -1,5 +1,4 @@
-//! Checks a built ROM against the rules of real N64 hardware, which an emulator doesn't enforce. The
-//! reference tests hold the findings and their texts.
+//! Checks a built ROM against the rules of real N64 hardware, which an emulator doesn't enforce.
 //!
 //! `check_rom` returns a list of problems (empty: all fine). The mod patcher runs it on every ROM it builds and
 //! refuses a ROM with a problem. The rules (docs/technical.md, "Real hardware"):

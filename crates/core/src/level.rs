@@ -1643,7 +1643,7 @@ mod tests {
         );
         let doc = level(body);
         let f = format();
-        // Skip the test's exact field names when the format changes; the reference tests cover real levels.
+        // Skip the test's exact field names when the format changes; the tests with the ROM cover real levels.
         let rest = f.type_by_tag("EnemyInstructionRest").unwrap();
         let enemy = f.type_by_tag("Enemy").unwrap();
         let ids: Vec<&str> = rest.fields.iter().map(|x| x.id.as_str()).collect();

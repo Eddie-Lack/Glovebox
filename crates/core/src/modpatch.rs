@@ -1,6 +1,5 @@
 //! Adds the Expansion Pak game mod (`mod/mod.json` and `mod/mod.bin`) to a built ROM, and the two small patches
-//! every built ROM can get: Easy's controls and the rows of the level table. The
-//! reference tests hold the ROM bytes and the error texts.
+//! every built ROM can get: Easy's controls and the rows of the level table.
 //!
 //! `apply_mod` checks every word it replaces, writes the loader and the hooks into the game's code, stores the mod
 //! at 12 MiB (past anything the ROM builder writes), and recomputes the header CRCs. The mod needs the Expansion

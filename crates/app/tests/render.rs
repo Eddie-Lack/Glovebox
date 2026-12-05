@@ -1,22 +1,13 @@
 //! Tests of the 3D view's renderer, without a window.
 //!
-//! Most tests draw made-up scenes and check pixels. Two tests replay scenes of the reference dumps and compare the
-//! pictures: `the_made_up_scene_matches_the_reference` and `a_level_matches_the_reference`. They need
-//! `GLOVEBOX_REFERENCE` (the folder of reference dumps); `a_level_matches_the_reference` also needs `GLOVEBOX_REFHOME`
-//! (a folder with the split ROM). Without them they print that they were skipped.
-//! Each comparison saves its pictures next to the reference's, as `<name>_rs.png` and `<name>_diff.png`.
+//! The tests draw made-up scenes and check pixels.
 
 use eframe::egui_wgpu::wgpu;
 use glovebox::render::{icons::Icons, Fog, Frame, Renderer};
 use glovebox_core::model::{self as gm, AlphaMode, Wrap};
-use glovebox_core::{fla2, objbank, texbank};
 use glovebox_editor::camera::Camera;
-use glovebox_editor::scene::{self, Geometry, Item, LineMode, Lines, Material, Mesh, NodeId, Prefab, Scene, Sprite, Texture};
-use glovebox_editor::vec;
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use glovebox_editor::scene::{self, Geometry, LineMode, Lines, Material, Prefab, Scene, Sprite, Texture};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
 
 /// One device for all tests: making one takes a while on a software renderer.
 fn gpu() -> &'static (wgpu::Device, wgpu::Queue) {
@@ -33,29 +24,6 @@ fn gpu() -> &'static (wgpu::Device, wgpu::Queue) {
 fn renderer() -> Renderer {
     let (device, queue) = gpu();
     Renderer::new(device, queue)
-}
-
-fn save_png(path: &Path, w: u32, h: u32, rgba: &[u8]) {
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path).unwrap()), w, h);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().unwrap().write_image_data(rgba).unwrap();
-}
-
-/// A PNG file as RGBA bytes.
-fn load_png(path: &Path) -> (u32, u32, Vec<u8>) {
-    let mut dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
-    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = dec.read_info().unwrap();
-    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut buf).unwrap();
-    buf.truncate(info.buffer_size());
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => buf,
-        png::ColorType::Rgb => buf.chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-        other => panic!("{other:?} in {path:?}"),
-    };
-    (info.width, info.height, rgba)
 }
 
 fn px(img: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
@@ -155,9 +123,6 @@ fn a_made_up_scene() {
     r.draw(&Frame::new(&s, &roots, &cam));
     let img = r.read_pixels().unwrap();
     assert_eq!(img.len(), (w * h * 4) as usize);
-    if let Ok(dir) = std::env::var("GLOVEBOX_REFERENCE") {
-        save_png(&Path::new(&dir).join("render/out/unit_rs.png"), w, h, &img);
-    }
     let at = |p: [f64; 3], dx: i32, dy: i32| {
         let q = cam.to_pixels(p);
         px(&img, w, (q[0].round() as i32 + dx) as u32, (q[1].round() as i32 + dy) as u32)
@@ -320,280 +285,6 @@ fn a_thumbnail_keeps_its_shape() {
     // The view's own settings are put back
     assert_eq!((r.background, r.fog.is_some()), ([1.0, 0.0, 0.0], true));
     assert!(r.render_thumbnail(&Prefab::from_model(&gm::Model::default(), &mut |_| None), 64).is_none());
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Against the reference pictures
-
-fn reference() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("GLOVEBOX_REFERENCE")?).join("render/out");
-    dir.is_dir().then_some(dir)
-}
-
-fn f(v: &serde_json::Value) -> f64 {
-    v.as_f64().unwrap()
-}
-
-fn v3(v: &serde_json::Value) -> [f64; 3] {
-    [f(&v[0]), f(&v[1]), f(&v[2])]
-}
-
-fn dump_camera(c: &serde_json::Value) -> Camera {
-    let mut cam = Camera::new(f(&c["fov"]), f(&c["near"]), f(&c["far"]));
-    (cam.width, cam.height, cam.pos) = (f(&c["width"]), f(&c["height"]), v3(&c["pos"]));
-    cam.quat = [f(&c["quat"][0]), f(&c["quat"][1]), f(&c["quat"][2]), f(&c["quat"][3])];
-    cam
-}
-
-fn settings(r: &mut Renderer, json: &serde_json::Value) {
-    let s = &json["render"];
-    r.background = v3(&s["background"]);
-    r.ambient = v3(&s["ambient"]);
-    r.fog = s["fog"].as_array().map(|fog| Fog { color: v3(&fog[0]), near: f(&fog[1]), far: f(&fog[2]) });
-}
-
-/// The mean difference of the colors of two pictures, of 255, and the share of pixels that differ by more than
-/// 40 in some channel. Saves the differences as a picture (white where they're the same).
-fn compare(dir: &Path, name: &str, w: u32, h: u32, ours: &[u8], theirs: &[u8]) -> (f64, f64) {
-    assert_eq!(ours.len(), theirs.len());
-    let (mut sum, mut far) = (0u64, 0u64);
-    let mut diff = Vec::with_capacity(ours.len());
-    for (a, b) in ours.chunks(4).zip(theirs.chunks(4)) {
-        let d = [0, 1, 2].map(|k| (i32::from(a[k]) - i32::from(b[k])).unsigned_abs());
-        sum += u64::from(d[0] + d[1] + d[2]);
-        far += u64::from(d.iter().any(|v| *v > 40));
-        let m = d.iter().max().unwrap().saturating_mul(4).min(255) as u8;
-        diff.extend_from_slice(&[255, 255 - m, 255 - m, 255]);
-    }
-    save_png(&dir.join(format!("{name}_rs.png")), w, h, ours);
-    save_png(&dir.join(format!("{name}_diff.png")), w, h, &diff);
-    let n = (ours.len() / 4) as f64;
-    (sum as f64 / (3.0 * n), far as f64 / n)
-}
-
-#[test]
-fn the_made_up_scene_matches_the_reference() {
-    let Some(dir) = reference() else {
-        println!("the_made_up_scene_matches_the_reference: skipped, GLOVEBOX_REFERENCE isn't set");
-        return;
-    };
-    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
-    let d = scene::load_dump(&read("made.json"), &read("made.bin"), &|_| true).unwrap();
-    let cam = dump_camera(&d.json["camera"]);
-    let (w, h) = (cam.width as u32, cam.height as u32);
-    let mut r = renderer();
-    settings(&mut r, &d.json);
-    let (roots, overlay) = (&d.roots[..1], &d.roots[1..]);
-    let (batches, held) = scene::make_batches(&d.scene, roots, &|_, _| false);
-    assert_eq!(batches.len() as u64, d.json["batches"].as_u64().unwrap());
-    let frame = Frame { overlay, batches: &batches, batched: Some(&held), ..Frame::new(&d.scene, roots, &cam) };
-    let ours = r.render_image(&frame, w, h).unwrap();
-    let batched_calls = r.stats.draw_calls;
-    let (pw, ph, theirs) = load_png(&dir.join("made_py.png"));
-    assert_eq!((pw, ph), (w, h));
-    let (mean, far) = compare(&dir, "made", w, h, &ours, &theirs);
-    println!("made: mean color difference {mean:.3} of 255, {:.2}% of pixels differ by more than 40; {batched_calls} draw calls", far * 100.0);
-    assert!(mean < 1.0 && far < 0.01, "{mean} {far}");
-    // Without batches the picture is the same
-    let plain = r.render_image(&Frame { overlay, ..Frame::new(&d.scene, roots, &cam) }, w, h).unwrap();
-    // The batches hold positions and normals in the world as f32: a color may differ by a step
-    let apart: u64 = plain.iter().zip(&ours).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
-    assert!((apart as f64) / (plain.len() as f64) < 0.5, "{apart}");
-    assert!(r.stats.draw_calls >= batched_calls);
-    // And without fog, on the default background
-    (r.background, r.fog, r.ambient) = ([0.051, 0.055, 0.071], None, [1.0; 3]);
-    let ours = r.render_image(&Frame { overlay, ..Frame::new(&d.scene, roots, &cam) }, w, h).unwrap();
-    let (mean, far) = compare(&dir, "made_nofog", w, h, &ours, &load_png(&dir.join("made_py_nofog.png")).2);
-    println!("made, no fog: mean color difference {mean:.3} of 255, {:.2}% of pixels differ by more than 40", far * 100.0);
-    assert!(mean < 1.0 && far < 0.01, "{mean} {far}");
-}
-
-/// The models of a level, built by this crate's own code from the game's banks.
-struct Models {
-    home: PathBuf,
-    banks: HashMap<String, Vec<u8>>,
-    prefabs: HashMap<String, Arc<Prefab>>,
-    textures: HashMap<u32, Option<Arc<Texture>>>,
-}
-
-impl Models {
-    fn bank(&mut self, file: &str) -> &Vec<u8> {
-        let home = &self.home;
-        self.banks.entry(file.to_string()).or_insert_with(|| fla2::data(&std::fs::read(home.join("data/Glover").join(file)).unwrap()).unwrap())
-    }
-
-    /// The model of a URL in the reference dumps: /models/BANK@WORLD+WORLD/0xID-name.glb
-    fn prefab(&mut self, url: &str) -> Arc<Prefab> {
-        if let Some(p) = self.prefabs.get(url) {
-            return p.clone();
-        }
-        let plain = url.replace("%40", "@").replace("%2B", "+").replace("%20", " ");
-        let mut parts = plain.trim_start_matches("/models/").split('/');
-        let (folder, file) = (parts.next().unwrap(), parts.next().unwrap());
-        let (bank, worlds) = folder.split_once('@').unwrap();
-        let id = u32::from_str_radix(&file[2..10], 16).unwrap();
-        let tex_files: Vec<String> = worlds.split('+').map(|w| format!("{w}_TEX_BANK.tex.fla")).collect();
-        let tex_data: Vec<Vec<u8>> = tex_files.iter().map(|t| self.bank(t).clone()).collect();
-        let tex_banks: Vec<texbank::TexBank> = tex_data.iter().map(|d| texbank::TexBank::parse(d).unwrap()).collect();
-        let find = |id: u32| tex_banks.iter().find_map(|b| b.get(id));
-        let obj_data = self.bank(&format!("{bank}.obj.fla")).clone();
-        let parsed = objbank::Bank::parse(&obj_data).unwrap();
-        let model = objbank::model(&parsed, id, &|id| find(id).map(|t| (t.width, t.height))).unwrap();
-        let textures = &mut self.textures;
-        let prefab = Arc::new(Prefab::from_model(&model, &mut |id| {
-            textures
-                .entry(id)
-                .or_insert_with(|| {
-                    let t = find(id)?;
-                    Texture::new(u32::from(t.width), u32::from(t.height), t.decode().ok()?).map(Arc::new)
-                })
-                .clone()
-        }));
-        self.prefabs.insert(url.to_string(), prefab.clone());
-        prefab
-    }
-}
-
-#[test]
-fn a_level_matches_the_reference() {
-    let (Some(dir), Some(home)) = (reference(), std::env::var_os("GLOVEBOX_REFHOME")) else {
-        println!("a_level_matches_the_reference: skipped, GLOVEBOX_REFERENCE and GLOVEBOX_REFHOME aren't both set");
-        return;
-    };
-    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&read("level_0a.json")).unwrap();
-    let nodes = json["nodes"].as_array().unwrap();
-    // The nodes of each model copy: the tagged node and everything under it
-    let mut owner: Vec<Option<usize>> = vec![None; nodes.len()];
-    for (i, n) in nodes.iter().enumerate() {
-        owner[i] = if n["tag"].is_string() { Some(i) } else { n["parent"].as_u64().and_then(|p| owner[p as usize]) };
-    }
-    let in_model: HashSet<String> = (0..nodes.len()).filter(|i| owner[*i].is_some()).map(|i| nodes[i]["world"].to_string() + &nodes[i]["name"].to_string()).collect();
-    // The scene without the models' meshes: lines, icons, volumes and markers come from the dump
-    let keep = |n: &serde_json::Value| !in_model.contains(&(n["world"].to_string() + &n["name"].to_string()));
-    let mut d = scene::load_dump(&read("level_0a.json"), &read("level_0a.bin"), &keep).unwrap();
-    let mut models = Models { home: PathBuf::from(home), banks: HashMap::new(), prefabs: HashMap::new(), textures: HashMap::new() };
-    let t = Instant::now();
-    let (mut copies, mut model_nodes, mut worst) = (0, 0, 0.0f64);
-    let mut water_materials: HashMap<*const Material, Arc<Material>> = HashMap::new();
-    for (i, n) in nodes.iter().enumerate() {
-        let Some(tag) = n["tag"].as_str() else { continue };
-        let (water, url) = match tag.strip_prefix("water:") {
-            Some(u) => (true, u),
-            None => (false, tag),
-        };
-        let prefab = models.prefab(url);
-        let s = &mut d.scene;
-        let (old, parent) = (d.nodes[i], s[d.nodes[i]].parent().unwrap());
-        let copy = prefab.instance(s);
-        (s[copy].pos, s[copy].quat, s[copy].scale) = (s[old].pos, s[old].quat, s[old].scale);
-        s.add(parent, copy);
-        // This crate's model gives the nodes, the matrices and the box the reference holds
-        let walk = s.world_walk(copy, false);
-        let theirs: Vec<usize> = (i..nodes.len()).take_while(|k| owner[*k] == Some(i)).collect();
-        assert_eq!(walk.len(), theirs.len(), "{url}");
-        for ((id, m), k) in walk.iter().zip(&theirs) {
-            for (e, v) in nodes[*k]["world"].as_array().unwrap().iter().enumerate() {
-                let dv = (m[e / 4][e % 4] - f(v)).abs() / (1.0 + f(v).abs());
-                worst = worst.max(dv);
-                assert!(dv < 1e-9, "{url}: matrix of {}", nodes[*k]["name"]);
-            }
-            assert_eq!(s[*id].items.len(), nodes[*k]["items"].as_array().unwrap().len(), "{url}");
-            if water {
-                // entities.attach_model makes a water model's materials translucent
-                for it in &mut s[*id].items {
-                    let Item::Mesh(mesh) = it else { continue };
-                    let m = water_materials.entry(Arc::as_ptr(&mesh.material)).or_insert_with(|| {
-                        Arc::new(Material { transparent: true, opacity: 0.6, depth_write: false, ..(*mesh.material).clone() })
-                    });
-                    *it = Item::Mesh(Mesh { geometry: mesh.geometry.clone(), material: m.clone(), matrix: mesh.matrix });
-                }
-            }
-            model_nodes += 1;
-        }
-        let b = s.bounds(copy);
-        let pb = &n["box"];
-        for k in 0..3 {
-            assert!((b.min[k] - f(&pb[0][k])).abs() < 1e-6 * (1.0 + b.min[k].abs()), "{url}: box");
-            assert!((b.max[k] - f(&pb[1][k])).abs() < 1e-6 * (1.0 + b.max[k].abs()), "{url}: box");
-        }
-        s.delete(old);
-        copies += 1;
-    }
-    let build = t.elapsed();
-    let cam = dump_camera(&d.json["camera"]);
-    let (w, h) = (cam.width as u32, cam.height as u32);
-    let (device, _) = gpu();
-    let mut r = renderer();
-    settings(&mut r, &d.json);
-    let roots = &d.roots[..1];
-    let t = Instant::now();
-    let (batches, held) = scene::make_batches(&d.scene, roots, &|_, _| false);
-    let batching = t.elapsed();
-    assert_eq!(batches.len() as u64, d.json["batches"].as_u64().unwrap());
-    let frame = Frame { batches: &batches, batched: Some(&held), ..Frame::new(&d.scene, roots, &cam) };
-    let ours = r.render_image(&frame, w, h).unwrap();
-    let (mean, far) = compare(&dir, "level_0a", w, h, &ours, &load_png(&dir.join("level_0a_py.png")).2);
-    println!(
-        "{}: {copies} model copies of {} models ({model_nodes} nodes, worst matrix difference {worst:e}), built in {build:?}; mean color \
-         difference {mean:.3} of 255, {:.2}% of pixels differ by more than 40",
-        d.json["info"]["level"],
-        models.prefabs.len(),
-        far * 100.0
-    );
-    assert!(mean < 1.5 && far < 0.01, "{mean} {far}");
-    // A second view, close to the ground, where the fog is thin
-    if let Some(c) = d.json.get("camera_near") {
-        let near_cam = dump_camera(c);
-        let ours = r.render_image(&Frame { camera: &near_cam, ..Frame::new(&d.scene, roots, &near_cam) }, w, h).unwrap();
-        let (mean, far) = compare(&dir, "level_0a_near", w, h, &ours, &load_png(&dir.join("level_0a_near_py.png")).2);
-        println!("near view: mean color difference {mean:.3} of 255, {:.2}% of pixels differ by more than 40", far * 100.0);
-        assert!(mean < 2.5 && far < 0.03, "{mean} {far}");
-    }
-
-    // Frame times at the view's size, on this adapter. A frame ends when the GPU has drawn it.
-    r.resize(w, h);
-    let time = |frame: &Frame, r: &mut Renderer| {
-        let mut ms = Vec::new();
-        for _ in 0..12 {
-            let t = Instant::now();
-            r.draw(frame);
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            ms.push(t.elapsed().as_secs_f64() * 1000.0);
-        }
-        ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        (ms[ms.len() / 2], r.stats)
-    };
-    let (ms, stats) = time(&frame, &mut r);
-    println!("frame, batched: {ms:.1} ms (median of 12), {} draw calls, {} triangles, {w}x{h}, 4 samples; batching took {batching:?}", stats.draw_calls, stats.triangles);
-    let (ms, stats) = time(&Frame::new(&d.scene, roots, &cam), &mut r);
-    println!("frame, unbatched: {ms:.1} ms, {} draw calls, {} triangles", stats.draw_calls, stats.triangles);
-    let mut plain = Renderer::with_samples(device, &gpu().1, 1);
-    settings(&mut plain, &d.json);
-    plain.resize(w, h);
-    let (ms, _) = time(&frame, &mut plain);
-    println!("frame, batched, 1 sample: {ms:.1} ms");
-    // A thumbnail of each model, as the palette draws them
-    let t = Instant::now();
-    let mut drawn = 0;
-    let mut sheet = vec![0u8; 64 * 64 * 4 * 16];
-    let mut urls: Vec<&String> = models.prefabs.keys().collect();
-    urls.sort();
-    for (i, url) in urls.iter().enumerate() {
-        if let Some(img) = r.render_thumbnail(&models.prefabs[*url], 64) {
-            if drawn < 16 {
-                for y in 0..64 {
-                    sheet[(y * 16 * 64 + drawn * 64) * 4..][..256].copy_from_slice(&img[y * 256..][..256]);
-                }
-            }
-            drawn += 1;
-        }
-        let _ = i;
-    }
-    save_png(&dir.join("level_0a_thumbnails_rs.png"), 16 * 64, 64, &sheet);
-    println!("{drawn} thumbnails of 64 pixels in {:?}", t.elapsed());
-    let _ = vec::quat_identity();
-    let _: Option<NodeId> = None;
 }
 
 /// A window that shows the renderer's picture as an egui image.

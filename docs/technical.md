@@ -61,7 +61,7 @@ nothing else. The program never runs them.
 | Module | What |
 |---|---|
 | `xml` | The level XML as a tree (`Doc`, `NodeId`), a hardened parser (no DTD, no entities) and the writer. |
-| `pyfmt` | Numbers as the level XML writes them: floats as Python's `repr` writes them, integers above 10000 as hex. libgarib, a Python library, defined the XML ("Reference tests"). |
+| `pyfmt` | Numbers as the level XML writes them: floats as Python's `repr` writes them, integers above 10000 as hex. libgarib, a Python library, defined the XML ("Python's rules"). |
 | `level` | `.lev` ↔ XML (`disassemble`, `assemble`) and the XML's rules (`validate`). |
 | `fla2` | FLA2, the compression of the game's banks. |
 | `objbank`, `model` | Object banks: a hardened parser, the linker that writes a bank, `split` into single-object banks, `pack` (adds the objects of single-object banks to a bank), and the model the editor draws for an object. |
@@ -288,8 +288,7 @@ nothing else. The program never runs them.
     before it, and every family ends with the fonts compiled in: egui's own, with its code font Hack. CRT uses the
     code font compiled in. No font file is in the repository.
   - The editor's state (`crates/editor`) gives a level without fog a fixed background color. `theme::VIEW_BG`
-    holds the same color. The view replaces that color with the theme's `view_bg`. 1998 keeps `VIEW_BG`; the render
-    comparison tests (`crates/app/tests/render.rs`, "Reference tests") use it.
+    holds the same color. The view replaces that color with the theme's `view_bg`. 1998 keeps `VIEW_BG`.
   - To add a theme: write a `Theme` in `theme.rs` and add it to `THEMES`. Add a palette theme to `PALETTES` too:
     the Theme list puts those in its second column. A new variant of a shape needs its drawing in `style.rs`. A
     theme must keep these rules:
@@ -415,7 +414,7 @@ nothing else. The program never runs them.
   - The ROM step gets its check mark only for the ROM the patches are made for (or a browser that can't compute
     SHA-1). Another ROM gets the gray note, and the patch's CRC32 still decides.
 - A Build all ROM or patch is named after its levels (`build::all_name`): up to three by name, joined by "and",
-  then the first and how many more. The reference test still compares the older name, after the count.
+  then the first and how many more.
 - **Build all** (`Dialog::BuildAll`) lists the edited levels. `Boot into` offers the checked ones and the title
   screen, and the window keeps the last choice (`Window::boot_into`).
   - Each kind of dialog is its own egui modal (`dialogs::dialog_id`). A modal keeps its size from its last showing,
@@ -632,7 +631,7 @@ the level it was made for, and the game loads that level's banks with it. Each p
 - **F** frames the selection. With nothing selected it frames the level (`Editor::frame_level`), which also gives
   `Editor::level_size`, the size across of the landscape and platforms. The wheel zooms within it
   (`Orbit::dolly_within`): the camera stays between 1% and 3 times that size from the target. At the near end the
-  wheel moves the target forward with the camera. `Orbit::dolly` is the old zoom, kept for the reference test.
+  wheel moves the target forward with the camera.
 - **Home** frames the level whatever is selected ("View all").
 - **The camera per level**: leaving a level, and closing the app, keeps the camera's position and its target in the
   settings (`camera_<level id>`, six numbers, `Editor::keep_camera`). The level opens there again, after
@@ -897,8 +896,8 @@ collision, **Scenery** as a solid `LandActor`. The editor builds the model and c
 model ([Import model](Import-model.md)), and it then shows with the imported models. The same settings give the same model.
 
 - The shapes and textures come from seeded random numbers (`kit/rng.rs`: the Mersenne Twister with CPython's seeding).
-  On Linux the geometry is fixed bit for bit, and the reference tests hold it. Sines, cosines and `atan2` come
-  from the system's math library: on Windows a coordinate can differ in its last bit. This wasn't measured.
+  The same settings give the same geometry. Sines, cosines and `atan2` come from the system's math library: on
+  Windows a coordinate can differ in its last bit. This wasn't measured.
 - The textures are drawn by `kit/image.rs`, which follows Pillow's drawing rules.
 - The words on gravestones and signs use the kit's own letter shapes (`kit/font.rs`, a stroke font on a 5 by 7 grid).
   The letters sit in cells with the measures of Pillow's built-in font. That font isn't copied.
@@ -1362,38 +1361,13 @@ GLOVEBOX_ROM=path/to/glover.z64 GLOVEBOX_GUIDE=docs/guide/img cargo test -p glov
   goes in (ROBOTS.md, "Rules").
 - After a change to a page's pictures, look at each new picture, and check the page's links and picture paths.
 
-## Reference tests
+## Python's rules
 
-The comparison tests check the Rust code against recorded reference outputs ("reference dumps"), on the whole game.
-The dumps hold game data and aren't in the repository. Without them each test prints that it was skipped, and
-passes. `GLOVEBOX_ROM` names the ROM, `GLOVEBOX_REFERENCE` the folder of dumps and `GLOVEBOX_REFHOME` a folder with
-the split ROM and libgarib's exported files.
-
-| Test | What it compares | On |
-|---|---|---|
-| `crates/core/tests/level_reference.rs` | The XML text of a level file, the level file of that XML, the schema check, and what libgarib does with edited levels (accepts, refuses, the bytes) | All 48 levels and a set of edited ones |
-| `banks_reference.rs` | Texture IDs and pixels, written texture banks, single-object banks (`split`), packed banks, each object's texture IDs, and the model against libgarib's glTF export | Every object and texture bank of the game |
-| `rom_reference.rs` | The ROM's regions against libgarib's dump and noclip's split files, the pointer pairs, rebuilt ROMs, ROMs with the mod, the hardware check's findings, BPS patches | The retail ROM |
-| `build_reference.rs` | Level XML, the catalog, loaded and texture IDs, enemy templates, backdrops and face counts, import plans, built ROMs and patches, imported models | The whole game and the build scenarios |
-| `custom_reference.rs` | Import model: `meta.json`, object banks and texture bank, the error texts, decoded and resized pictures against Pillow, the stored set, `reskin` | A set of reference models |
-| `kit_reference.rs` | The kit's geometry bit for bit, and its textures without words pixel for pixel. The pumpkin was corrected after the recordings: its skin triangles' texture, its GLB and its preview aren't compared | Every kit item with several settings |
-| `crates/editor/tests/logic_reference.rs` | The vector math, the command tables and platform rules, puzzles and scripts, presets, the import checks (on the levels and on hostile files), the entities, the camera and drafts | All 48 levels |
-| `editor_reference.rs` | The editor's state after loading, and the XML after each recorded edit step | All 48 levels |
-| `crates/app/tests/render.rs` | The picture of a made-up scene and of a level | By mean color difference: two renderers don't give equal pixels |
-
-The converter now writes the rotation key of no turn, and the reference's banks hold the earlier key of all zeros.
-`custom_reference.rs` and `build_reference.rs` put the key of no turn in the reference's banks before they compare.
-`build_reference.rs` compares the builds of imported models with ROMs built from the sets as stored, which still hold
-zero keys (`stored_customs`). It then builds each again as the editor does, and checks the header CRCs and the hardware
-check.
-
-The Rust code gives the reference outputs for these reasons:
+libgarib, a Python library, defined the level XML. Glovebox follows Python's rules in three places:
 
 - Floats in the XML are written as Python's `repr` writes a double, and read as Python's `float()` reads them
-  (`pyfmt.rs`). libgarib, a Python library, defined the format. The XML writer gives the bytes of lxml, which
-  libgarib writes with.
-- The editor's math is in `f64`, in a fixed order. The dot products in `vec.rs` use fused multiply-adds (`mul_add`),
-  as the reference results were computed.
+  (`pyfmt.rs`). The XML writer gives the bytes of lxml, which libgarib writes with.
+- The editor's math is in `f64`, in a fixed order. The dot products in `vec.rs` use fused multiply-adds (`mul_add`).
 - Random choices (the kit, `reskin`, scatter) use the Mersenne Twister with CPython's seeding (`pyrandom.rs`,
   `kit/rng.rs`).
 
