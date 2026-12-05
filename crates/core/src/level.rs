@@ -557,6 +557,25 @@ fn add_element(f: &Format, doc: &mut Doc, parent: NodeId, obj: &Obj) -> NodeId {
 
 /// A level file as the XML tree that libgarib's level-tool writes for it. Empty commands at the end are left out.
 pub fn disassemble(lev: &[u8]) -> Result<Doc, LevelError> {
+    disassemble_with(lev, false)
+}
+
+/// A level file that g64coopdx's Forge may have written, as a document. g64coopdx's parser gives a
+/// `SetActorRotation` that follows a platform's command to that platform, and the Forge writes one for a platform it
+/// turned. Here it becomes the platform's child, as the editor itself writes a turned platform. The unmodded game gives
+/// that command to the last land actor, and `disassemble` reads it that way. None of the game's own levels has one
+/// after a platform, so both read a vanilla level the same. It stops at EndLevelData, as the game does.
+pub fn disassemble_forge(lev: &[u8]) -> Result<Doc, LevelError> {
+    disassemble_with(lev, true)
+}
+
+/// A level file as XML text, read as `disassemble_forge` reads it: for a `.lev` file from outside, such as the
+/// `level.lev` of a g64coopdx pack.
+pub fn lev_xml(lev: &[u8]) -> Result<String, LevelError> {
+    Ok(disassemble_forge(lev)?.pretty_no_newline())
+}
+
+fn disassemble_with(lev: &[u8], forge: bool) -> Result<Doc, LevelError> {
     let f = format();
     let mut r = Reader { data: lev, pos: 0 };
     r.take(4)?; // The length. libgarib reads to the end of the file whatever it says.
@@ -584,8 +603,10 @@ pub fn disassemble(lev: &[u8]) -> Result<Doc, LevelError> {
         };
         let t = &f.types[body.ty];
         let mut parent = root;
-        if !t.disasm_modifies.is_empty() {
-            match t.disasm_modifies.iter().find(|m| Some(m.as_str()) == active) {
+        let platforms_turn = forge && t.tag == "SetActorRotation" && active == Some("PLATFORM");
+        let modifies = if platforms_turn { &t.modifies } else { &t.disasm_modifies };
+        if !modifies.is_empty() {
+            match modifies.iter().find(|m| Some(m.as_str()) == active) {
                 Some(kind) => parent = cursors.get(kind.as_str()).copied().unwrap_or(root),
                 None => active = None,
             }
@@ -609,6 +630,11 @@ pub fn disassemble(lev: &[u8]) -> Result<Doc, LevelError> {
         if let Some(kind) = &t.disasm_declares {
             cursors.insert(kind.as_str(), node);
             active = Some(kind.as_str());
+        }
+        // The game stops at EndLevelData. A file from outside may have an odd count of padding bytes after it, as
+        // a level with a name of odd length has, and they aren't read as commands.
+        if forge && t.tag == "EndLevelData" {
+            break;
         }
     }
     loop {
@@ -1143,6 +1169,124 @@ pub fn needs_mod(doc: &Doc) -> bool {
         .any(|n| doc.parent(n).is_some_and(|p| MOD_PARENTS.contains(&doc.tag(p))))
 }
 
+/// A platform's commands that turn it while the game runs: spins, rocking, tilting, toppling, looking at the hand or
+/// the ball, turning toward the path's points, and a parent. They replace a turn from the level file in g64coopdx.
+pub const PACK_TURN_MOVERS: [&str; 11] = [
+    "PlatConstantSpin",
+    "PlatSpin0x80",
+    "PlatTopple0x81",
+    "PlatRocking",
+    "Plat0x9f",
+    "PlatCat0x69",
+    "PlatCopySpinFromParent",
+    "LookAtHand0x60",
+    "LookAtBall0x61",
+    "PlatTurnTowardsPathPoint",
+    "PlatSetParent",
+];
+
+/// The largest angle, in radians, that a pack's platform turn keeps as it is. The Forge writes turns in this range.
+const PACK_TURN_MAX: f64 = 7.0;
+
+/// How much tilt about X or Z, in radians, still counts as none. The editor's gizmo leaves tiny numbers there.
+const PACK_TILT_NONE: f64 = 1e-5;
+
+/// Why a level pack can't hold a level, or None when it can. A pack plays in g64coopdx, not on the console.
+///
+/// g64coopdx gives a `SetActorRotation` that comes right after a `Platform` command to that platform, before the
+/// platform's place builds its collision (`ParseTokenPlatformTurn` in its parse.c). Its Forge writes a turned
+/// platform that way: x and z are 0, and y is the turn about the vertical axis in radians. A pack holds such a turn.
+/// `pack_turns` puts it in that form. Every other `SetActorRotation` or `SetActorScale` in an enemy, a platform, a
+/// powerup or water needs the game mod (`needs_mod`), and g64coopdx doesn't apply it.
+pub fn pack_refusal(doc: &Doc) -> Option<String> {
+    for n in doc.iter_tags(doc.root(), &["SetActorRotation", "SetActorScale"]) {
+        let Some(p) = doc.parent(n) else { continue };
+        let ptag = doc.tag(p);
+        if !MOD_PARENTS.contains(&ptag) {
+            continue;
+        }
+        if doc.tag(n) == "SetActorScale" {
+            return Some(format!("A {} has a SetActorScale. Only the console's game mod applies it, and a level pack can't hold it", ptag));
+        }
+        if let Err(why) = pack_turn(doc, n) {
+            return Some(why);
+        }
+    }
+    None
+}
+
+/// The turn about Y of a platform's `SetActorRotation`, when a pack can hold it.
+fn pack_turn(doc: &Doc, rot: NodeId) -> Result<f64, String> {
+    let p = doc.parent(rot).ok_or("A SetActorRotation has no object")?;
+    let ptag = doc.tag(p);
+    if ptag != "Platform" {
+        return Err(format!(
+            "A {} is turned with SetActorRotation. Only the console's game mod applies it. A level pack holds the turns of platforms alone",
+            ptag
+        ));
+    }
+    if doc.kids(p, "SetActorRotation").len() > 1 {
+        return Err("A platform has two SetActorRotation commands".into());
+    }
+    let v = |a: &str| doc.get(rot, a).map(pyfmt::num).unwrap_or(0.0);
+    let (x, y, z) = (v("x"), v("y"), v("z"));
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return Err("A platform's SetActorRotation has a value that is no number".into());
+    }
+    if x.abs() > PACK_TILT_NONE || z.abs() > PACK_TILT_NONE {
+        return Err("A platform is tilted about X or Z. A level pack holds a platform's turn about Y alone".into());
+    }
+    if let Some(m) = doc.children(p).iter().find(|c| PACK_TURN_MOVERS.contains(&doc.tag(**c))) {
+        return Err(format!(
+            "A turned platform has a {}, which turns it while the game runs. A level pack can't hold that turn",
+            doc.tag(*m)
+        ));
+    }
+    Ok(y)
+}
+
+/// Puts each platform's turn in the form that g64coopdx's Forge writes and its parser reads: the platform's first
+/// command, with x and z of 0. A turn that has that form already keeps its bytes. A turn past 7 radians is brought
+/// into -pi to pi. Fails as `pack_refusal` does.
+pub fn pack_turns(doc: &mut Doc) -> Result<(), String> {
+    if let Some(why) = pack_refusal(doc) {
+        return Err(why);
+    }
+    for rot in doc.iter_tags(doc.root(), &["SetActorRotation"]) {
+        let Some(p) = doc.parent(rot) else { continue };
+        if doc.tag(p) != "Platform" {
+            continue;
+        }
+        let y = pack_turn(doc, rot)?;
+        for a in ["x", "z"] {
+            if doc.get(rot, a).map(pyfmt::num).unwrap_or(0.0) != 0.0 || doc.get(rot, a).is_some_and(|s| s.trim_start().starts_with('-')) {
+                doc.set(rot, a, "0.0");
+            }
+        }
+        if y.abs() > PACK_TURN_MAX {
+            let w = (y + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI) - std::f64::consts::PI;
+            doc.set(rot, "y", &pyfmt::repr(w));
+        }
+        if doc.children(p).first() != Some(&rot) {
+            doc.detach(rot);
+            doc.insert(p, 0, rot);
+        }
+    }
+    Ok(())
+}
+
+/// Level XML as the level file of a g64coopdx level pack: `parse_level_xml`, the schema check, `pack_turns` and
+/// `assemble`.
+pub fn assemble_pack_xml(xml: &[u8]) -> Result<Vec<u8>, LevelError> {
+    let mut doc = parse_level_xml(xml)?;
+    let problems = validate(&doc);
+    if !problems.is_empty() {
+        return err(format!("Level XML does not match the level format:\n{}", problems.join("\n")));
+    }
+    pack_turns(&mut doc).map_err(LevelError)?;
+    assemble(&doc)
+}
+
 /// True when the bytes hold `<!DOCTYPE`, `<!ENTITY`, `<?xml-stylesheet`, `SYSTEM` before a quote, `<xi:` or
 /// `xmlns:xi`, in any letter case.
 fn forbidden(xml: &[u8]) -> bool {
@@ -1267,6 +1411,68 @@ mod tests {
         assert_eq!(f.type_by_id("platform").unwrap().field("object_id").unwrap().hash_namespace.as_deref(), Some("object"));
     }
 
+    /// A level as g64coopdx's Forge writes it: a turned platform has a SetActorRotation right after its Platform
+    /// command, before its place.
+    #[test]
+    fn reads_a_forge_level() {
+        let f = format();
+        let xml = format!(
+            concat!(
+                "<Level name=\"TEST.ln\" libgarib-version=\"{}\" data-format-version=\"{}\">",
+                "<LandActor object_id=\"0x00ABCDEF\" name=\"land\" x=\"0.0\" y=\"0.0\" z=\"0.0\"/>",
+                "<Platform object_id=\"0x12345678\" name=\"box\">",
+                "<SetActorRotation x=\"0.0\" y=\"1.5707963705062866\" z=\"0.0\"/>",
+                "<PlatSetInitialPos x=\"1.5\" y=\"-2.0\" z=\"3.0\"/>",
+                "</Platform>",
+                "<Enemy type=\"bovva\" puzzle_tag=\"0\" x=\"1.0\" y=\"2.0\" z=\"3.0\" y_rotation=\"0.0\">",
+                "<NormalInstructions><EnemyInstruction instr_type=\"4\" lifetime=\"0\" execution_condition_param_a=\"0.0\" ",
+                "execution_condition_param_b=\"0.0\" flags=\"0\" execution_condition=\"always\">",
+                "<EnemyInstructionRest flags=\"0\" anim_start_playing=\"1\"/></EnemyInstruction></NormalInstructions>",
+                "<EnemyFinalize/></Enemy>",
+                "<GaribGroup group_id=\"0\" initial_state=\"1\"><Garib x=\"4.0\" y=\"5.0\" z=\"6.0\" type=\"garib\" dynamic_shadow=\"0\"/></GaribGroup>",
+                "<Powerup type=\"5\" u16_0x02=\"300\" u16_0x04=\"300\" x=\"7.0\" y=\"8.0\" z=\"9.0\"/>",
+                "<EndLevelData/>",
+                "</Level>"
+            ),
+            f.libgarib_version, f.data_format_version
+        );
+        let doc = Doc::parse(&xml).unwrap();
+        let lev = assemble(&doc).unwrap();
+        // The Forge's reader puts the turn into the platform, and the place stays with the platform.
+        let forge = disassemble_forge(&lev).unwrap();
+        assert_eq!(forge.serialize(), xml);
+        assert_eq!(assemble(&forge).unwrap(), lev);
+        assert!(needs_mod(&forge));
+        // A level pack holds the turn as the Forge wrote it, byte for byte.
+        assert_eq!(pack_refusal(&forge), None);
+        assert_eq!(assemble_pack_xml(xml.as_bytes()).unwrap(), lev);
+        assert_eq!(assemble_pack_xml(lev_xml(&lev).unwrap().as_bytes()).unwrap(), lev);
+        assert_eq!(assemble(&Doc::parse(&lev_xml(&lev).unwrap()).unwrap()).unwrap(), lev);
+        // The unmodded game's reading gives the turn to no platform. The bytes come back the same either way.
+        let plain = disassemble(&lev).unwrap();
+        let turn = plain.iter_tags(plain.root(), &["SetActorRotation"])[0];
+        assert_eq!(plain.parent(turn), Some(plain.root()));
+        assert_eq!(assemble(&plain).unwrap(), lev);
+        // A level without a platform's turn reads the same both ways.
+        let vanilla = sample();
+        assert_eq!(disassemble_forge(&vanilla).unwrap().serialize(), disassemble(&vanilla).unwrap().serialize());
+    }
+
+    /// g64coopdx's sample pack, when this repository holds it beside Glovebox: its level file reads as XML and
+    /// comes back with the same bytes. The pack holds no game data.
+    #[test]
+    fn reads_the_sample_packs_level() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../g64coopdx/packs/garib-island/level.lev");
+        let Ok(lev) = std::fs::read(&path) else {
+            println!("skipped: no g64coopdx sample pack beside Glovebox");
+            return;
+        };
+        let xml = lev_xml(&lev).unwrap();
+        let doc = Doc::parse(&xml).unwrap();
+        assert!(validate(&doc).is_empty(), "{:?}", validate(&doc));
+        assert_eq!(assemble(&doc).unwrap(), lev);
+    }
+
     #[test]
     fn disassembles_and_assembles_a_made_up_level() {
         let lev = sample();
@@ -1325,6 +1531,49 @@ mod tests {
     fn level(body: &str) -> Doc {
         let xml = format!("<Level name=\"T\" libgarib-version=\"a\" data-format-version=\"b\">{}</Level>", body);
         parse_level_xml(xml.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn pack_turns_of_platforms() {
+        let plat = |kids: &str| level(&format!("<Platform object_id=\"0x1\" name=\"p\">{}</Platform>", kids));
+        let pos = "<PlatSetInitialPos x=\"1.0\" y=\"2.0\" z=\"3.0\"/>";
+        let turn = "<SetActorRotation x=\"0.0\" y=\"1.5\" z=\"0.0\"/>";
+        // Accepted, and left as it is
+        let mut d = plat(&format!("{turn}{pos}"));
+        let before = d.serialize();
+        assert_eq!(pack_refusal(&d), None);
+        pack_turns(&mut d).unwrap();
+        assert_eq!(d.serialize(), before);
+        // A turn after the place goes first; tiny or negative zero tilts become 0.0; a turn past 7 radians wraps
+        let mut d = plat(&format!("{pos}<PlatPathPoint duration=\"1\" x=\"0.0\" y=\"0.0\" z=\"0.0\"/><SetActorRotation x=\"-0.0\" y=\"10.0\" z=\"0.000001\"/>"));
+        pack_turns(&mut d).unwrap();
+        let p = d.first(d.root(), "Platform").unwrap();
+        let r = d.children(p)[0];
+        assert_eq!(d.tag(r), "SetActorRotation");
+        assert_eq!((d.attr(r, "x"), d.attr(r, "z")), ("0.0", "0.0"));
+        let y = pyfmt::num(d.attr(r, "y"));
+        assert!((y - (10.0 - 4.0 * std::f64::consts::PI)).abs() < 1e-9, "{y}");
+        let lev = assemble(&d).unwrap();
+        let back = disassemble_forge(&lev).unwrap();
+        let bp = back.first(back.root(), "Platform").unwrap();
+        assert_eq!(back.tag(back.children(bp)[0]), "SetActorRotation");
+        // Refused: a tilt, a scale, a spin, a null platform, an enemy's turn, two turns
+        let refused = [
+            plat(&format!("<SetActorRotation x=\"0.3\" y=\"1.0\" z=\"0.0\"/>{pos}")),
+            plat(&format!("<SetActorRotation x=\"0.0\" y=\"1.0\" z=\"-0.2\"/>{pos}")),
+            plat(&format!("<SetActorScale x=\"2.0\" y=\"1.0\" z=\"1.0\"/>{pos}")),
+            plat(&format!("{turn}{pos}<PlatConstantSpin axis=\"y\" initial_theta=\"0.0\" speed=\"0.05\"/>")),
+            plat(&format!("{turn}{turn}{pos}")),
+            plat(&format!("<SetActorRotation x=\"0.0\" y=\"nan\" z=\"0.0\"/>{pos}")),
+            level(&format!("<NullPlatform>{turn}</NullPlatform>")),
+            level(&format!("<Water>{turn}</Water>")),
+        ];
+        for d in &refused {
+            assert!(pack_refusal(d).is_some(), "{}", d.serialize());
+            assert!(pack_turns(&mut d.clone()).is_err());
+        }
+        // A land actor's turn is the game's own
+        assert_eq!(pack_refusal(&level(&format!("<LandActor object_id=\"0x1\" name=\"l\" x=\"0.0\" y=\"0.0\" z=\"0.0\">{turn}</LandActor>"))), None);
     }
 
     #[test]

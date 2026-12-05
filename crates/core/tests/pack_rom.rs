@@ -26,6 +26,9 @@ fn every_vanilla_level_makes_a_pack() {
         // The export with the level's imports finds none in a vanilla level: it uses only its own banks.
         let e = be.level_pack(&scene.id, &xml, "Vanilla").unwrap_or_else(|e| panic!("level {} does not export: {}", scene.id, e));
         assert_eq!((e.models.as_deref(), e.level.as_slice()), (None, p.level.as_slice()), "level {}", scene.id);
+        // The level file read back as a Forge level (`lev_xml`) exports to the same bytes
+        let back = glovebox_core::level::lev_xml(&p.level).unwrap_or_else(|e| panic!("level {} does not read back: {}", scene.id, e));
+        assert_eq!(pack::make_pack("Again", scene.index, back.as_bytes()).map(|q| q.level), Ok(p.level.clone()), "level {}", scene.id);
         made += 1;
     }
     assert_eq!(made, pack::LEVELS, "the game has 48 levels");

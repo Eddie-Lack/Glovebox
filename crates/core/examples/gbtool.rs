@@ -39,7 +39,7 @@ fn options(opts: &[String], allowed: &[&str]) -> Result<(std::path::PathBuf, Vec
     Ok((home, rest))
 }
 
-const USAGE: &str = "usage: gbtool xml ROM SID | build ROM SID XML OUT [options] | hwcheck ROM | pack ROM SID XML OUTDIR NAME [--home DIR] | import ROM GLTF [--scale S] [--home DIR] | modelbanks GLTF OUT";
+const USAGE: &str = "usage: gbtool xml ROM SID | build ROM SID XML OUT [options] | hwcheck ROM | pack ROM SID XML OUTDIR NAME [--home DIR] | import ROM GLTF [--scale S] [--home DIR] | modelbanks GLTF OUT | levxml LEV-OR-PACK-FOLDER";
 
 fn run(args: &[String]) -> Result<(), String> {
     let cmd = args.first().map(String::as_str).unwrap_or("");
@@ -48,6 +48,15 @@ fn run(args: &[String]) -> Result<(), String> {
             let home = std::env::temp_dir().join("gbtool-home");
             let be = GameBackend::open(Path::new(&args[1]), home).map_err(|e| e.to_string())?;
             print!("{}", be.level_xml(&args[2]).map_err(|e| e.to_string())?);
+            Ok(())
+        }
+        "levxml" if args.len() == 2 => {
+            // A level file as XML: a .lev file, or the level.lev of a g64coopdx pack's folder, such as one that
+            // g64coopdx's Forge saved.
+            let path = Path::new(&args[1]);
+            let file = if path.is_dir() { path.join("level.lev") } else { path.to_path_buf() };
+            let lev = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            print!("{}", glovebox_core::level::lev_xml(&lev).map_err(|e| e.0)?);
             Ok(())
         }
         "build" if args.len() >= 5 => {
